@@ -41,10 +41,10 @@ function normalizeIdentity(identity: string): string {
 }
 
 /** SAFETY GUARD — recurring invoices can auto-generate invoices AND auto-email
- *  them to the tenant on a schedule (send_new_invoice_emails / send_reminder_emails
- *  / send_thank_you_emails, verified against the FreeAgent invoice API). Rew's
- *  hard rule: nothing reaches a tenant automatically — she generates, reviews and
- *  forwards by hand. So on EVERY recurring_invoices write (create, update, and the
+ *  them to the client on a schedule (send_new_invoice_emails / send_reminder_emails
+ *  / send_thank_you_emails, verified against the FreeAgent invoice API). Hard
+ *  rule: nothing reaches a client automatically — the user reviews and sends
+ *  invoices themselves. So on EVERY recurring_invoices write (create, update, and the
  *  undo-restore) these flags are forced false server-side, overriding whatever the
  *  caller passed. A guard here cannot be forgotten the way a per-call argument can.
  *  recurring_status is left to the caller (typically "Active" so schedules run). */
@@ -303,7 +303,7 @@ export class TokenStore extends DurableObject<Env> {
 
     // update → restore the before-image (minus server-managed fields). The
     // email guard applies here too: even restoring a prior state must not
-    // re-enable tenant auto-emails on a recurring invoice.
+    // re-enable client auto-emails on a recurring invoice.
     if (!entry.before) return { ok: false, detail: `${id} has no before-image to restore.` };
     const restore = guardWriteAttributes(entry.endpoint, writableAttrs(entry.before));
     await faRequest(this.base(), token, "PUT", entry.url, { [singular]: restore });

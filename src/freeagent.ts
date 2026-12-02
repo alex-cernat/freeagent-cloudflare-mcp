@@ -226,14 +226,19 @@ export const WRITE_ENDPOINTS: Record<string, string> = {
   recurring_invoices: "recurring_invoice", // auto-emailing FORCED off — see TokenStore
   bills: "bill",
   bank_transaction_explanations: "bank_transaction_explanation",
+  expenses: "expense",
 };
 
-/** Validate a resource url belongs to this API and a writable endpoint;
- *  returns the endpoint name. */
+/** Validate a resource url is a single record (`<base>/v2/<endpoint>/<numeric id>`)
+ *  of a writable endpoint; returns the endpoint name. Sub-paths such as
+ *  `/invoices/1/send_email` or `/invoices/1/transitions/mark_as_sent` are
+ *  refused, so an update can never trigger a send or a state transition. */
 export function writableEndpointOf(base: string, url: string): string {
   const prefix = `${base}/v2/`;
   if (!url.startsWith(prefix)) throw new Error(`Not a ${prefix} resource url: ${url}`);
-  const endpoint = url.slice(prefix.length).split("/")[0];
+  const match = /^([a-z_]+)\/(\d+)$/.exec(url.slice(prefix.length));
+  if (!match) throw new Error(`Expected a single record url like ${prefix}invoices/123, got: ${url}`);
+  const endpoint = match[1];
   if (!WRITE_ENDPOINTS[endpoint]) {
     throw new Error(`Endpoint "${endpoint}" is not writable. Writable: ${Object.keys(WRITE_ENDPOINTS).join(", ")}`);
   }
