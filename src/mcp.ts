@@ -26,37 +26,22 @@ export class FreeAgentMCP extends McpAgent<Env, State, Props> {
       // Sent to every MCP client at connect time — domain context the
       // per-tool descriptions can't carry.
       instructions: [
-        "FreeAgent books for \"Williams of Hay Rentals\" — Rew (Ruth) Williams's rental-property",
-        "business (landlord company, started 2026-04-06), used by the family (Richard, Rew, Sarah, Jen).",
-        "Not to be confused with the older \"F J Williams of Hay\" FreeAgent company, which still emails",
-        "some tenant invoices (e.g. Mitch at 6 Beverstone Road) but is not what this connector reads.",
+        "FreeAgent books for ONE company (whichever FreeAgent login authorised this connector).",
         "",
-        "Call get_company FIRST to check the company `type`. It drives the domain model:",
-        "• UkUnincorporatedLandlord (landlord account): each rental is a native PROPERTY —",
-        "  use list_properties; invoices REQUIRE a `property` url (not a project).",
-        "• Other types (e.g. sole trader): rentals are modelled as PROJECTS — use list_projects;",
-        "  invoices link to a `project`. (This company was migrated from sole-trader to landlord,",
-        "  so older data may still be project-shaped while new data is property-shaped.)",
+        "Call get_company FIRST. Two fields shape everything else:",
+        "• `type` — e.g. UkSoleTrader, UkLimitedCompany, UkUnincorporatedLandlord.",
+        "  Landlord companies model each rental as a PROPERTY (list_properties) and invoices REQUIRE",
+        "  a `property` url. Every other type uses PROJECTS (list_projects) and invoices link a `project`.",
+        "• `sales_tax_registration_status` — if the company is NOT VAT registered, set",
+        "  sales_tax_status=\"OUT_OF_SCOPE\" on every expense explanation and expense, or FreeAgent",
+        "  may apply 20% VAT and understate the cost.",
         "",
-        "Bank accounts: the NatWest accounts have feeds (Hay lets). Money that lands elsewhere is",
-        "entered MANUALLY into mirror bank accounts — no feed, so they go stale until someone posts:",
-        "• \"Monzo Rew & Richard\" (R&R joint bill-paying account) = 6 Beverstone Road, owned",
-        "  Ruth 50% / Richard 50% (AXIOMS C5). The feed is deliberately NOT connected (it carries DLA",
-        "  and household spending) — rent is pushed selectively (monzo-rent-sweep skill). Rent from",
-        "  M N Blank (Mitch) ~22nd monthly → Rental Income, description",
-        "  \"Rent - 6 Beverstone Road - M N Blank (Monzo joint account) [monzo:tx_…]\". Rich confirmed",
-        "  Conscious Cleaning (ref \"Rew\") and Travers Plumbing are Beverstone expenses.",
-        "• \"R A Wells & S.J.Williams Halifax Account\" = Kilverts Mill + 52 Fishergate, owned",
-        "  Sarah 50% / Roger 50% (AXIOMS C10/C11 — RAW = Roger A Wells, NOT Ruth), fed quarterly from",
-        "  Roger's spreadsheet (\"MTD RAW SJW by qtr\"). Check each quarter is entered before MTD.",
-        "• Boatside Cottage is the family home (Ruth & Sarah) and 92 Bearcroft is occupied rent-free:",
-        "  their costs are drawings split 50:50 Ruth/Sarah, never property expenses.",
-        "Tenby holiday lets (Travel Chapter) may not be fully in these books — verify before",
-        "treating FreeAgent totals as the whole business.",
-        "The company is NOT VAT registered: on every expense explanation set",
-        "sales_tax_status=\"OUT_OF_SCOPE\" or FreeAgent auto-applies 20% VAT and understates the cost.",
-        "Accounting category codes live on bank_transaction_explanations, per bank account.",
-        "FreeAgent ids ARE urls — pass them between tools verbatim; get_resource fetches any of them.",
+        "Accounting category codes live on bank_transaction_explanations, per bank account;",
+        "list_categories gives the codes. 'unexplained' bank transactions are the ones still to categorise.",
+        "FreeAgent ids ARE urls — pass them between tools verbatim; get_resource fetches any of them",
+        "(e.g. https://api.freeagent.com/v2/users/me gives the `user` url an expense claim needs).",
+        "Reports: get_profit_and_loss (accounting year to date by default) and get_tax_timeline",
+        "(upcoming HMRC deadlines and amounts).",
         "",
         "Writes: always show the user the exact payload and get their OK before setting confirm=true.",
         "Every write is journalled and reversible (list_changes / undo_change). Invoices are created",
@@ -129,7 +114,7 @@ export class FreeAgentMCP extends McpAgent<Env, State, Props> {
     this.server.registerTool(
       "list_contacts",
       {
-        description: "List contacts (tenants, suppliers, etc.). FreeAgent ids are urls — use them in other calls.",
+        description: "List contacts (clients, suppliers, etc.). FreeAgent ids are urls — use them in other calls.",
         inputSchema: {
           view: z.enum(["all", "active", "clients", "suppliers"]).optional().describe("Default: active."),
           max_items: maxItems,
@@ -262,6 +247,69 @@ export class FreeAgentMCP extends McpAgent<Env, State, Props> {
       async () => this.ok(await faRequest(this.base(), await this.token(), "GET", "/categories")),
     );
 
+    const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD");
+
+    this.server.registerTool(
+      "list_expenses",
+      {
+        description:
+          "List expense claims (business costs paid personally, e.g. from a personal card), newest first.",
+        inputSchema: {
+          view: z.enum(["recent", "recurring"]).optional(),
+          from_date: isoDate.optional().describe("YYYY-MM-DD"),
+          to_date: isoDate.optional().describe("YYYY-MM-DD"),
+          project: z.string().optional().describe("Project url."),
+          max_items: maxItems,
+        },
+      },
+      async ({ view, from_date, to_date, project, max_items }) =>
+        this.list("expenses", { view, from_date, to_date, project }, max_items),
+    );
+
+    this.server.registerTool(
+      "get_profit_and_loss",
+      {
+        description:
+          "Profit and loss summary (income, expenses, profit). With no arguments: the current accounting year to " +
+          "date. A period must be 12 months or less, or fall within one accounting year.",
+        inputSchema: {
+          from_date: isoDate.optional().describe("YYYY-MM-DD"),
+          to_date: isoDate.optional().describe("YYYY-MM-DD"),
+          accounting_period: z
+            .string()
+            .regex(/^\d{4}\/\d{2}$/, "Use the form 2026/27")
+            .optional()
+            .describe("A whole accounting year, e.g. 2026/27 (instead of from/to dates)."),
+        },
+      },
+      async ({ from_date, to_date, accounting_period }) => {
+        const q = new URLSearchParams();
+        if (accounting_period) q.set("accounting_period", accounting_period);
+        if (from_date) q.set("from_date", from_date);
+        if (to_date) q.set("to_date", to_date);
+        const qs = q.toString();
+        return this.ok(
+          await faRequest(
+            this.base(),
+            await this.token(),
+            "GET",
+            `/accounting/profit_and_loss/summary${qs ? `?${qs}` : ""}`,
+          ),
+        );
+      },
+    );
+
+    this.server.registerTool(
+      "get_tax_timeline",
+      {
+        description:
+          "Upcoming tax deadlines from FreeAgent's tax timeline (Self Assessment, payments on account, VAT, " +
+          "Making Tax Digital updates…) with amounts due where FreeAgent has worked them out.",
+        inputSchema: {},
+      },
+      async () => this.ok(await faRequest(this.base(), await this.token(), "GET", "/company/tax_timeline")),
+    );
+
     this.server.registerTool(
       "get_resource",
       {
@@ -291,8 +339,10 @@ export class FreeAgentMCP extends McpAgent<Env, State, Props> {
           "category or paid-invoice linkage. IMPORTANT for landlord accounts (UkUnincorporatedLandlord): an invoice " +
           "REQUIRES a `property` url (from list_properties), not a `project`; check get_company if unsure. Invoices are " +
           "created as DRAFTS — this tool cannot send or email anything. For recurring_invoices: set frequency (Monthly etc.) " +
-          "and recurring_status='Active' so the schedule runs; the connector FORCES all tenant auto-email flags off, so a " +
-          "schedule never mails a tenant — Rew reviews and forwards manually. The change is journalled and reversible via undo_change.",
+          "and recurring_status='Active' so the schedule runs; the connector FORCES all auto-email flags off, so a " +
+          "schedule never emails a client — the user reviews and sends invoices themselves. For expenses: `user` is the " +
+          "claimant url (GET .../v2/users/me), gross_value is NEGATIVE for money the business owes the claimant, and set " +
+          "sales_tax_status if the company is not VAT registered. The change is journalled and reversible via undo_change.",
         inputSchema: {
           endpoint: z.enum(Object.keys(WRITE_ENDPOINTS) as [string, ...string[]]),
           attributes: z.record(z.string(), z.unknown()).describe("The record's attributes, per the FreeAgent API docs."),
